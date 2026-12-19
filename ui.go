@@ -163,15 +163,53 @@ func (u *UI) buildPanel() string {
 	}
 	w(" Last rotation      : %s   (failures: %d)\n", lastRes, snap.Failures)
 	w(" Errors             : %d   last: %s\n", errCount, trunc(orDash(lastErr), 70))
-	w("%s\n", thin)
-	w(" Recent events:\n")
-	for _, ev := range u.log.Snapshot(9) {
-		w("  %s %s [%s] %s\n", ev.Time.Format("15:04:05"), ev.Level.String(), ev.Source, trunc(ev.Msg, 80))
+	if lines := u.cfg.UILogLines; lines > 0 {
+		w("%s\n", thin)
+		w(" Log (latest live events):\n")
+		for _, ev := range u.log.Snapshot(lines) {
+			w("  %s %s [%s] %s\n", ev.Time.Format("15:04:05"), ev.Level.String(), ev.Source, trunc(ev.Msg, 110))
+		}
 	}
 	w("%s\n", thin)
 	w(" All traffic is forced through TOR - there is no direct-connection fallback.\n")
 	w(" Press Ctrl+C to stop.\n")
 	return b.String()
+}
+
+// RunStatusLine prints a compact one-line status summary every few seconds.
+// It is used in streaming-log mode (log_echo_console = true) and whenever the
+// full-screen panel is unavailable, so the live log stays readable.
+func (u *UI) RunStatusLine() {
+	interval := time.Duration(u.cfg.UIRefreshSec) * time.Second
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	if interval < 2*time.Second {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-u.stopCh:
+			return
+		case <-ticker.C:
+			u.printStatusLine()
+		}
+	}
+}
+
+func (u *UI) printStatusLine() {
+	st := u.tm.Status()
+	snap := u.im.Snapshot()
+	errCount, _ := u.log.Errors()
+	proxies := "starting"
+	if u.proxiesReady {
+		proxies = "LISTENING"
+	}
+	fmt.Printf("[status %s] TOR:%s | proxies:%s | cycle %d/%d | total %d | IP %s | rotation:%s | errors:%d\n",
+		time.Now().Format("15:04:05"), st.State, proxies,
+		snap.Count, snap.Limit, snap.Total, displayIP(snap.CurrentIP), snap.State, errCount)
 }
 
 func timeOrDash(t time.Time) string {

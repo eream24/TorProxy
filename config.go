@@ -49,6 +49,12 @@ type Config struct {
 	LogLevel     string `json:"log_level"`
 	LogFile      string `json:"log_file"`
 	UIRefreshSec int    `json:"ui_refresh_sec"`
+
+	// Console: how many live log lines the status panel shows (0 hides the
+	// log section) and whether every log line is echoed to the console as a
+	// live stream instead of drawing the full-screen panel.
+	UILogLines     int  `json:"ui_log_lines"`
+	LogEchoConsole bool `json:"log_echo_console"`
 }
 
 func DefaultConfig() *Config {
@@ -78,6 +84,8 @@ func DefaultConfig() *Config {
 		LogLevel:             "info",
 		LogFile:              filepath.Join("Data", "torproxy.log"),
 		UIRefreshSec:         2,
+		UILogLines:           16,
+		LogEchoConsole:       false,
 	}
 }
 
@@ -182,6 +190,12 @@ func (c *Config) Validate() error {
 	}
 	if c.UIRefreshSec < 0 {
 		c.UIRefreshSec = 0
+	}
+	if c.UILogLines < 0 {
+		c.UILogLines = 0
+	}
+	if c.UILogLines > 100 {
+		c.UILogLines = 100
 	}
 	return nil
 }

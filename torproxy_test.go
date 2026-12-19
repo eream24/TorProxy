@@ -2,13 +2,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,12 +149,15 @@ func (f *fakeTorSocks) handle(c net.Conn) {
 
 // fakeControl emulates the TOR control port with configurable behaviour.
 type fakeControl struct {
-	ln           net.Listener
-	nymCalls     int32
-	rejectFirst  int // reject the first N NEWNYM signals (rate limit emulation)
-	alwaysReject bool
-	closeMu      sync.Mutex
-	closed       []string // circuit IDs passed to CLOSECIRCUIT
+	ln              net.Listener
+	nymCalls        int32
+	rejectFirst     int // reject the first N NEWNYM signals (rate limit emulation)
+	alwaysReject    bool
+	expectCookieHex string // when set, AUTHENTICATE must present this hex cookie
+	badAuth         int32  // rejected (mismatched) AUTHENTICATE attempts
+	goodAuth        int32  // accepted AUTHENTICATE attempts
+	closeMu         sync.Mutex
+	closed          []string // circuit IDs passed to CLOSECIRCUIT
 }
 
 func (f *fakeControl) closedCircuits() []string {
@@ -195,7 +202,14 @@ func (f *fakeControl) handle(c net.Conn) {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "AUTHENTICATE"):
-			_, _ = c.Write([]byte("250 OK\r\n"))
+			arg := strings.TrimSpace(strings.TrimPrefix(line, "AUTHENTICATE"))
+			if f.expectCookieHex != "" && arg != f.expectCookieHex {
+				atomic.AddInt32(&f.badAuth, 1)
+				_, _ = c.Write([]byte("511 Authentication failed\r\n"))
+			} else {
+				atomic.AddInt32(&f.goodAuth, 1)
+				_, _ = c.Write([]byte("250 OK\r\n"))
+			}
 		case line == "SIGNAL NEWNYM":
 			n := int(atomic.AddInt32(&f.nymCalls, 1))
 			switch {
@@ -715,5 +729,82 @@ func TestCloseIdleCircuits(t *testing.T) {
 	}
 	if got[0] != "103" && got[1] != "103" {
 		t.Fatalf("expected circuit 103 to be closed, got %v", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// v1.0.1: control-authentication cookie handling
+// ---------------------------------------------------------------------------
+
+// The cookie must be re-read from disk on EVERY call: TOR rewrites the cookie
+// file whenever it starts, so a cached value is stale afterwards and TOR then
+// answers every attempt with "Got mismatched authentication cookie".
+func TestReadCookieAlwaysFresh(t *testing.T) {
+	base := t.TempDir()
+	cfg := testConfig()
+	tm := NewTorManager(cfg, newTestLogger(), base)
+	cookiePath := filepath.Join(base, "Data", "Tor", "control_auth_cookie")
+	if err := os.MkdirAll(filepath.Dir(cookiePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(b byte) {
+		if err := os.WriteFile(cookiePath, bytes.Repeat([]byte{b}, 32), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(1)
+	c1, err := tm.readCookie()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(c1, bytes.Repeat([]byte{1}, 32)) {
+		t.Fatalf("unexpected cookie content: %x", c1)
+	}
+	write(2) // TOR "rewrote" the cookie (as after a restart)
+	c2, err := tm.readCookie()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(c2, bytes.Repeat([]byte{2}, 32)) {
+		t.Fatalf("cookie was served from a stale cache: %x", c2)
+	}
+}
+
+// While the control port is already up, TOR may still rotate the cookie file
+// (restart race). ControlConn must re-read the cookie on every attempt and
+// succeed as soon as the fresh cookie appears; the stale one is rejected
+// with 511 exactly once instead of causing repeated mismatched-cookie
+// warnings.
+func TestControlConnRetriesWithFreshCookie(t *testing.T) {
+	base := t.TempDir()
+	cfg := testConfig()
+	tm := NewTorManager(cfg, newTestLogger(), base)
+	cookiePath := filepath.Join(base, "Data", "Tor", "control_auth_cookie")
+	if err := os.MkdirAll(filepath.Dir(cookiePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := bytes.Repeat([]byte{0xAA}, 32)
+	fresh := bytes.Repeat([]byte{0xBB}, 32)
+	if err := os.WriteFile(cookiePath, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := startFakeControl(t)
+	ctrl.expectCookieHex = hex.EncodeToString(fresh)
+	tm.controlAddr = ctrl.Addr()
+	// TOR writes the fresh cookie 100 ms into the retry loop.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.WriteFile(cookiePath, fresh, 0o600)
+	}()
+	conn, err := tm.ControlConn()
+	if err != nil {
+		t.Fatalf("ControlConn did not succeed with the fresh cookie: %v", err)
+	}
+	defer conn.Close()
+	if atomic.LoadInt32(&ctrl.badAuth) == 0 {
+		t.Fatal("expected the stale cookie to be rejected at least once")
+	}
+	if atomic.LoadInt32(&ctrl.goodAuth) == 0 {
+		t.Fatal("expected the fresh cookie to be accepted")
 	}
 }

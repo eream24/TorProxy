@@ -1,5 +1,5 @@
 TorProxy - TOR-based local proxy with automatic exit-IP rotation
-Version 1.0.0 - built with Go - no external dependencies
+Version 1.0.1 - built with Go - no external dependencies
 
 ====================================================================
 1) INTRODUCTION
@@ -139,6 +139,11 @@ value is used.
   log_file                   log file path (default Data\torproxy.log)
   ui_refresh_sec             status panel refresh interval (default 2;
                              0 = plain log mode instead of the panel)
+  ui_log_lines               number of live log lines shown in the status
+                             panel (default 16; 0 hides the log section)
+  log_echo_console           true = print every log line live to the console
+                             (streaming mode, like tail -f) instead of the
+                             full-screen status panel (default false)
 
 Example: change the request count to 50:
   "requests_per_identity": 50
@@ -215,10 +220,16 @@ The console displays a complete status panel every 2 seconds:
   - Current and previous exit IP + time of last check
   - Time of the last successful rotation and the result of the last attempt
   - Error count and the last error
-  - The 9 most recent events (TOR up/down, rotation start/end, errors)
+  - A live log window: the most recent log lines (ui_log_lines, default
+    16) with TOR messages, rotation steps, warnings and errors
 
 If the output is not a terminal (e.g. redirected), a plain log is
 printed instead of the panel.
+
+Streaming log mode: set "log_echo_console": true in config.json to print
+EVERY log line to the console the moment it happens (like tail -f), plus
+a compact one-line status summary every few seconds. This is the easiest
+way to watch TOR bootstrap, NEWNYM rotation and any warning live.
 
 ====================================================================
 9) SECURITY AND TRAFFIC-LEAK PREVENTION
@@ -277,6 +288,11 @@ printed instead of the panel.
 
  The full log is in Data\torproxy.log (set log_level to debug for
  troubleshooting).
+
+ Note (v1.0.1): TorProxy re-reads the control-auth cookie before every
+ authentication. If you ever see TOR log "Got mismatched authentication
+ cookie" repeatedly, update to this version - older releases cached a
+ stale cookie after a TOR restart.
 
 ====================================================================
 11) REBUILDING THE EXECUTABLE FROM SOURCE (OPTIONAL)

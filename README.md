@@ -61,6 +61,8 @@ The file is created with defaults on first run and can be edited without recompi
 | `ip_check_urls` | 4 services | IP-echo endpoints used to verify the new exit IP |
 | `reject_private_targets` | `true` | Reject requests to private/loopback targets |
 | `log_file` | `Data/torproxy.log` | Full log location |
+| `ui_log_lines` | `16` | Live log lines shown in the console status panel (0 hides the log section) |
+| `log_echo_console` | `false` | Print every log line live to the console (streaming mode) instead of the full-screen panel |
 
 See `README.txt` inside the ZIP for the complete option reference and troubleshooting guide.
 
@@ -97,8 +99,21 @@ The suite covers the SOCKS5 and HTTP protocols (including CONNECT tunnels), the 
 
 Every release (`vX.Y.Z` git tag + GitHub Release) contains:
 
-1. The complete, runnable ZIP package (`TorProxy.exe` + `config.json` + `README.txt` + `TESTS-REPORT.txt`),
+1. The complete, runnable ZIP package (`TorProxy.exe` + `config.json` + `README.txt` + `TESTS-REPORT.txt` + `source/`),
 2. `SHA256SUMS.txt` with checksums of every published file — always, with no exception.
+
+## Changelog
+
+### v1.0.1 (2026-12-20)
+
+- **Fixed** repeated `[warn] Got mismatched authentication cookie` from TOR: the control-auth cookie is now re-read from disk before every authentication, and a short retry loop picks up a cookie rotated by a TOR restart automatically (the old release cached a stale cookie, so every control attempt after a restart authenticated with the wrong cookie).
+- **New** live log window inside the console status panel (`ui_log_lines`, default 16) — TOR messages, rotation steps, warnings and errors are visible on screen in real time.
+- **New** streaming log mode: `"log_echo_console": true` prints every log line to the console the moment it happens (like `tail -f`) plus a compact periodic status line.
+- Code formatted with `gofmt`; full test suite passes with `go test -race`.
+
+### v1.0.0 (2026-12-20)
+
+- Initial release: dual SOCKS5/HTTP proxy over Tor, shared thread-safe request counter, NEWNYM rotation with rate-limit handling and verified exit-IP change, Tor process lifecycle management, zero-traffic-leak design.
 
 ## License
 

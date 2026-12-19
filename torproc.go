@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -82,7 +81,6 @@ type TorManager struct {
 	adopted      bool
 	restarts     int
 	lastExitErr  string
-	cookie       []byte
 	proc         *os.Process
 	exePath      string
 
@@ -240,7 +238,6 @@ func (tm *TorManager) tryAdopt() bool {
 	defer conn.Close()
 	tm.mu.Lock()
 	tm.adopted = true
-	tm.cookie = cookie
 	tm.bootstrapped = true
 	tm.state = TorRunning
 	tm.detail = "adopted an already-running TOR instance (control port authenticated)"
@@ -270,7 +267,6 @@ func (tm *TorManager) spawn() error {
 
 	tm.mu.Lock()
 	tm.proc = cmd.Process
-	tm.cookie = nil // TOR writes a fresh cookie on every start
 	tm.mu.Unlock()
 
 	go tm.consumeLogs(pr)
@@ -374,14 +370,12 @@ func (tm *TorManager) monitorProc(cmd *exec.Cmd) {
 	}
 }
 
-// readCookie loads the control-auth cookie (cached; invalidated on restart).
+// readCookie loads the control-auth cookie FRESH from disk on every call.
+// TOR (re)writes the cookie file whenever it starts, so a cached value goes
+// stale after a restart and TOR then logs "Got mismatched authentication
+// cookie" on every attempt. The file is tiny (32 bytes), so re-reading it
+// on every control connection is negligible (v1.0.1 fix).
 func (tm *TorManager) readCookie() ([]byte, error) {
-	tm.mu.RLock()
-	c := tm.cookie
-	tm.mu.RUnlock()
-	if len(c) > 0 {
-		return c, nil
-	}
 	data, err := os.ReadFile(tm.cookiePath)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read TOR auth cookie %s: %w", tm.cookiePath, err)
@@ -389,33 +383,36 @@ func (tm *TorManager) readCookie() ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errors.New("TOR auth cookie file is empty")
 	}
-	tm.mu.Lock()
-	tm.cookie = data
-	tm.mu.Unlock()
 	return data, nil
 }
 
 // ControlConn returns an authenticated control connection
-// (implements torControlProvider). If authentication fails the cookie is
-// refreshed once (it rotates when TOR restarts).
+// (implements torControlProvider). Every attempt re-reads the cookie from
+// disk, so a cookie rotated by a TOR restart is picked up automatically,
+// and a short retry loop bridges the tiny window between reading the file
+// and the authentication (v1.0.1 fix - no more mismatched-cookie warnings).
 func (tm *TorManager) ControlConn() (*ControlConn, error) {
-	cookie, err := tm.readCookie()
-	if err != nil {
-		return nil, err
-	}
-	conn, err := DialControl(tm.controlAddr, cookie, 5*time.Second)
-	if err == nil {
-		return conn, nil
-	}
-	tm.mu.Lock()
-	tm.cookie = nil
-	tm.mu.Unlock()
-	if cookie2, err2 := tm.readCookie(); err2 == nil && !bytes.Equal(cookie, cookie2) {
-		if conn2, err3 := DialControl(tm.controlAddr, cookie2, 5*time.Second); err3 == nil {
-			return conn2, nil
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-tm.stopCh:
+				return nil, errors.New("TorProxy is shutting down")
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
+		cookie, err := tm.readCookie() // fresh read on every attempt
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		conn, err := DialControl(tm.controlAddr, cookie, 4*time.Second)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
 	}
-	return nil, err
+	return nil, lastErr
 }
 
 // pollBootstrap asks the control port for the current bootstrap phase.

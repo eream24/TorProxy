@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.0.1"
 
 // baseDir returns the directory TorProxy should keep its files in.
 // It is the executable's folder (so double-clicking TorProxy.exe works),
@@ -109,7 +109,7 @@ func main() {
 	}
 
 	vtEnabled = enableConsoleVT()
-	panel := stdoutIsTerminal() && cfg.UIRefreshSec > 0
+	panel := stdoutIsTerminal() && cfg.UIRefreshSec > 0 && !cfg.LogEchoConsole
 
 	logger := NewLogger(ParseLevel(cfg.LogLevel), absPath(base, cfg.LogFile))
 	defer logger.Close()
@@ -201,6 +201,9 @@ func main() {
 	if panel {
 		ui.Run()
 	} else {
+		// streaming-log mode: every log line is printed live; add a compact
+		// status summary line so the console stays informative.
+		go ui.RunStatusLine()
 		<-ui.Done()
 	}
 

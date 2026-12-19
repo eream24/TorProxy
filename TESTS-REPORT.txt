@@ -139,3 +139,49 @@ same logic); Windows-specific behavior (e.g. the Job Object and
 hiding the tor.exe window) is implemented with standard Win32 calls
 and verified for compilation and type-checking, but actually running
 it on Windows was not possible in this test environment.
+====================================================================
+v1.0.1 additions - control-auth cookie fix + live console log
+====================================================================
+Problem observed in the field (v1.0.0):
+  During runtime TOR repeatedly logged
+    [warn] Got mismatched authentication cookie
+  Root cause: TorProxy cached the control-auth cookie in memory. TOR
+  rewrites the cookie file whenever it starts; after a TOR restart the
+  cached cookie was stale, so EVERY control attempt authenticated with
+  the OLD cookie and TOR logged the warning again and again (the
+  bootstrap poll runs once per second).
+
+Fix (v1.0.1):
+  - The cookie file is re-read from disk before EVERY authentication
+    (no caching anymore).
+  - ControlConn retries up to 4 times, re-reading the cookie on every
+    attempt, so a cookie rotated by a TOR restart is picked up
+    automatically. TOR writes the fresh cookie before opening the
+    control port, so the first poll after the port opens now always
+    uses the correct cookie.
+
+New automated tests (Go 1.23.4, go test -race):
+  - TestReadCookieAlwaysFresh: after the cookie file changes on disk,
+    the next read returns the NEW value (a cached implementation
+    would fail this test).
+  - TestControlConnRetriesWithFreshCookie: a fake control server
+    accepts only the fresh cookie and rejects the stale one with 511;
+    the cookie file rotates while the test runs; ControlConn succeeds,
+    the stale cookie is rejected exactly once and the fresh one is
+    accepted - no repeated mismatches.
+  Result: full suite passes with the race detector enabled
+  (no data races).
+
+Console UI (v1.0.1):
+  - The status panel now contains a live log window showing the latest
+    log lines (ui_log_lines, default 16).
+  - New streaming mode (log_echo_console = true): every log line is
+    printed to the console as it happens plus a compact one-line
+    status summary every few seconds.
+  Verified by a smoke run: banner shows version 1.0.1, live log lines
+  appear on the console, config keys are parsed correctly.
+
+Note: these additions were validated with automated tests and a smoke
+run; the real-TOR integration run described above was performed for
+v1.0.0. The cookie fix only changes control-connection authentication,
+not any proxy/counting behavior.
