@@ -1,0 +1,106 @@
+# TorProxy
+
+**Portable dual proxy (SOCKS5 + HTTP) over Tor for Windows — with automatic exit-IP rotation.**
+
+TorProxy is a single, self-contained Windows executable (`TorProxy.exe`, zero external dependencies) that turns the Tor network into two ready-to-use local proxies and automatically rotates the Tor exit IP after a configurable number of requests.
+
+| Service | Address |
+|---|---|
+| SOCKS5 proxy | `127.0.0.1:9050` |
+| HTTP proxy | `127.0.0.1:8080` |
+
+> **Note:** TorProxy does **not** bundle the Tor binary. Download the official [Tor Expert Bundle](https://www.torproject.org/download/tor/) and place `tor.exe` next to `TorProxy.exe`. TorProxy finds, configures and manages it automatically — no manual Tor installation or `torrc` editing needed.
+
+## How it works
+
+1. **Tor management** — On startup TorProxy generates a hardened `torrc` (internal SOCKS port, ControlPort bound to `127.0.0.1` with Cookie Authentication, isolated `Data/Tor` data dir), launches `tor.exe`, polls bootstrap status and only starts accepting traffic once the Tor network is fully bootstrapped.
+2. **Dual proxies** — SOCKS5 (:9050) and HTTP (:8080, plain requests + CONNECT tunnels) both forward all traffic through the same Tor instance. There is **no direct-connection fallback**: if Tor is unavailable the proxies reject new connections instead of leaking.
+3. **Shared counter** — Both proxies feed one central, mutex-protected request counter. 12 requests via SOCKS5 + 5 via HTTP + 3 via SOCKS5 = 20 → rotation triggers. Every logical request is counted exactly once (HTTP when the full request head is received; SOCKS5 when the target of the connection request is known). Long-lived tunnels do not re-count.
+4. **Identity rotation (NEWNYM)** — When the threshold is reached, TorProxy sends `SIGNAL NEWNYM` over the ControlPort, respects Tor's rate limit by waiting and retrying within bounds without losing state, then **verifies** that the exit IP actually changed (by querying IP-echo services through the new Tor circuit). Only a verified change resets the counter and is reported as success — a NEWNYM response alone is never trusted.
+
+## Download
+
+Grab the latest release from the [Releases](../../releases) page:
+
+| File | Purpose |
+|---|---|
+| `TorProxy_vX.Y.Z_windows_amd64.zip` | Complete package: `TorProxy.exe` + `config.json` + `README.txt` + `TESTS-REPORT.txt` |
+| `SHA256SUMS.txt` | SHA-256 checksums of the release files |
+
+Every release is versioned and ships with its checksum file. Verify before running (Windows):
+
+```bat
+certutil -hashfile TorProxy_v1.0.0_windows_amd64.zip SHA256
+```
+
+Compare the output with the matching line in `SHA256SUMS.txt`.
+
+## Quick start
+
+1. Extract the ZIP to any folder.
+2. Copy `tor.exe` (from the Tor Expert Bundle) into the same folder.
+3. Run `TorProxy.exe` — a console UI shows Tor bootstrap progress, proxy status, the shared counter, requests remaining until the next rotation, and the current exit IP.
+4. Point your application at `127.0.0.1:9050` (SOCKS5) or `127.0.0.1:8080` (HTTP):
+
+```bat
+curl --socks5-hostname 127.0.0.1:9050 https://api.ipify.org
+curl -x http://127.0.0.1:8080 https://api.ipify.org
+```
+
+## Configuration (`config.json`)
+
+The file is created with defaults on first run and can be edited without recompiling:
+
+| Option | Default | Description |
+|---|---|---|
+| `socks5_listen` | `127.0.0.1:9050` | SOCKS5 listener address |
+| `http_listen` | `127.0.0.1:8080` | HTTP proxy listener address |
+| `requests_per_identity` | `20` | Requests after which the exit IP rotates (e.g. 5/10/20/50/100) |
+| `tor_socks_port` / `tor_control_port` | `19050` / `19051` | Internal Tor ports (localhost only) |
+| `newnym_min_interval_sec` | `10` | Minimum interval between NEWNYM signals (Tor rate-limit compliance) |
+| `ip_check_urls` | 4 services | IP-echo endpoints used to verify the new exit IP |
+| `reject_private_targets` | `true` | Reject requests to private/loopback targets |
+| `log_file` | `Data/torproxy.log` | Full log location |
+
+See `README.txt` inside the ZIP for the complete option reference and troubleshooting guide.
+
+## Build from source
+
+Requires Go 1.23+ — no third-party modules:
+
+```bash
+go build -trimpath -ldflags "-s -w" -o TorProxy.exe .
+```
+
+Cross-compile from Linux/macOS:
+
+```bash
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o TorProxy.exe .
+```
+
+## Tests
+
+```bash
+go test -race ./...
+```
+
+The suite covers the SOCKS5 and HTTP protocols (including CONNECT tunnels), the shared counter, rotation gating, and private-target blocking. `TESTS-REPORT.txt` documents the automated test results plus an end-to-end run against a real Tor node.
+
+## Security model
+
+- All traffic is forced through Tor — no direct fallback, ever.
+- ControlPort is bound to `127.0.0.1` only and uses Cookie Authentication.
+- Both proxy listeners bind to loopback by default.
+- Requests to private/loopback targets are rejected by default (`reject_private_targets`).
+
+## Release policy
+
+Every release (`vX.Y.Z` git tag + GitHub Release) contains:
+
+1. The complete, runnable ZIP package (`TorProxy.exe` + `config.json` + `README.txt` + `TESTS-REPORT.txt`),
+2. `SHA256SUMS.txt` with checksums of every published file — always, with no exception.
+
+## License
+
+[MIT](LICENSE)
+

@@ -1,0 +1,12 @@
+# Runtime data (created automatically on first run)
+Data/
+*.log
+
+# Binaries and archives are distributed via GitHub Releases, not the repo
+*.exe
+*.zip
+tor.exe
+
+# Go test artifacts
+*.test
+*.out

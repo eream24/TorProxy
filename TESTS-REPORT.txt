@@ -1,0 +1,141 @@
+TorProxy v1.0.0 - Test and Validation Report
+=============================================
+
+Test environment 1 (automated Go tests):
+  - Go 1.23.4, full test run with go test -race
+    (race detector enabled)
+
+Test environment 2 (integration test with real TOR):
+  - Debian Linux 13, real TOR version 0.4.9.15
+  - The same binary/program logic (compiled for Linux only;
+    TorProxy.exe was cross-compiled for Windows from this same source)
+  - Requests via curl (SOCKS5 and HTTP) and real IP-echo services
+    (checkip.amazonaws.com and api.ipify.org)
+
+Results item by item, following the project's section 9 checklist:
+
+====================================================================
+1) Successful connection to SOCKS5 on port 9050
+   PASSED
+   curl --socks5-hostname 127.0.0.1:9050 http://checkip.amazonaws.com
+   Response: a TOR exit IP (e.g. 185.220.101.0)
+   Additionally, the automated TestSocks5ServerEndToEnd test ran the
+   full tunnel client -> TorProxy SOCKS5 server -> TOR layer -> target
+   server with exactly-once counting, successfully.
+
+2) Successful connection to the HTTP proxy on port 8080
+   PASSED
+   curl -x http://127.0.0.1:8080  (plain HTTP)
+   curl -x http://127.0.0.1:8080 https://api.ipify.org  (HTTPS tunneled
+   through CONNECT and the IP response came back)
+   The automated TestHTTPProxyPlainRequest and
+   TestHTTPProxyConnectTunnel tests also passed.
+
+3) Confirmation that both proxies' traffic goes through TOR
+   PASSED
+   The IP returned by both proxies was a TOR exit node IP (different
+   from the test server's real IP). The code contains no direct path:
+   the HTTP proxy's Transport layer only uses DialTorSocks and its
+   Proxy is explicitly nil; SOCKS5 connects only to TOR's internal
+   port. Test TestPrivateTargetsBlocked: local/private targets are
+   rejected.
+
+4) Exit-IP check with a reliable IP-echo service
+   PASSED
+   checkip.amazonaws.com and api.ipify.org were queried through TOR
+   and the returned IP really changed after every identity rotation.
+   Real samples from the run log:
+     TOR identity changed: 185.220.101.0 -> 109.70.100.15 (took 2.5s)
+     TOR identity changed: 192.42.116.64 -> 45.66.35.20 (took 3.9s)
+     TOR identity changed: 185.220.101.19 -> 185.220.101.23 (took 2.6s)
+
+5) Shared counting of both proxies' requests
+   PASSED
+   In the real run: a mix of SOCKS5 and HTTP requests (partly
+   concurrent) was counted, and reaching the limit (2 and 3 in the
+   tests) started an identity rotation.
+   Real log line: "limit of 3 requests reached - rotating TOR identity"
+   Automated test TestSharedCounterAcrossProtocols: 50 SOCKS5 requests
+   + 25 HTTP requests concurrently (parallel goroutines) -> total of
+   exactly 75 and correct breakdown, without races (with -race).
+
+6) Identity change after reaching the configured count
+   PASSED (three full cycles in the real run)
+   The real flow observed in the log:
+     limit reached -> SIGNAL NEWNYM accepted -> closed 14 idle circuit(s)
+     -> verifying new exit IP -> TOR identity changed (X -> Y) -> counter
+     reset to 0
+   Key point: because NEWNYM does not necessarily change the IP, the
+   program closes idle circuits after NEWNYM so the next probe surely
+   goes over a fresh circuit, and it does not report success until a
+   different IP is verified. This behavior was observed and confirmed
+   repeatedly in the real run (without closing circuits, the first
+   probe after NEWNYM could return the old IP; closing circuits fixed
+   it).
+
+7) No interference between concurrent requests
+   PASSED
+   A burst of six parallel requests (3 SOCKS5 + 3 HTTP) was processed
+   without errors and with correct counting, and the next cycle
+   started properly afterwards.
+   Automated tests with -race (shared counter with hundreds of
+   concurrent calls) reported no races.
+
+8) Correct behavior with multiple consecutive requests
+   PASSED
+   Consecutive and mixed requests were added correctly to the same
+   central counter; long-lived connections are counted only once and
+   do not block rotation (by design, plus the
+   TestHTTPProxyConnectTunnel test for an open tunnel counted once).
+
+9) Behavior under the NEWNYM rate limit
+   PASSED
+   a) The program's own limit: the minimum 10-second interval between
+      NEWNYM signals (default) is respected before sending.
+   b) Simulated TOR rejection of NEWNYM (the 512 "Excessive NEWNYM
+      requests" response): the automated TestNewnymRateLimitRetried
+      test uses a fake control server that rejects the first two
+      calls -> the program retried automatically, succeeded, reset
+      the counter, and no final failure was recorded.
+   c) Test TestIPUnchangedReportedAsFailure: if the IP does not change
+      after NEWNYM, the program does not report success; the state
+      becomes FAILED + RETRY PENDING, the counter is preserved, and a
+      retry is scheduled (no cycle is lost).
+
+====================================================================
+Additional stability tests (beyond the checklist)
+====================================================================
+  - Abrupt TOR kill: the TOR process was killed with SIGKILL -> it was
+    detected ("TOR process exited unexpectedly: signal: killed") and
+    automatically restarted and bootstrapped 5 seconds later.
+  - Program restart: TorProxy was closed with kill -9 (TOR stayed
+    alive on Linux) and on the next run the program identified and
+    adopted the existing TOR via cookie authentication, and the
+    proxies were immediately usable. (On Windows, the Job Object
+    prevents tor.exe from outliving the program by default.)
+  - Clean exit with SIGTERM (equivalent to Ctrl+C): both proxies and
+    TOR shut down and no process remained.
+  - Running without tor.exe: the clear error "TOR executable not
+    found (searched: ...) - place tor.exe next to TorProxy.exe ...".
+  - Port 9050 occupied by another program: the clear message "cannot
+    listen on 127.0.0.1:9050 (SOCKS5): ... address already in use -
+    is another program (or another TorProxy/tor instance) using this
+    port?".
+  - BIND/UDP ASSOCIATE rejected in SOCKS5 with standard code 0x07.
+  - Incomplete bootstrap: no listener opens until TOR is fully ready
+    (project section 1 requirement: accept requests only after
+    readiness is confirmed).
+
+====================================================================
+Summary
+====================================================================
+All 9 mandatory test items of the project plus the additional
+stability items passed, both as reproducible automated tests
+(go test -race) and in one integration run with real TOR and real
+traffic.
+
+Note: the integration test with real TOR ran on Linux (same Go code,
+same logic); Windows-specific behavior (e.g. the Job Object and
+hiding the tor.exe window) is implemented with standard Win32 calls
+and verified for compilation and type-checking, but actually running
+it on Windows was not possible in this test environment.

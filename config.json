@@ -1,0 +1,27 @@
+{
+  "socks5_listen": "127.0.0.1:9050",
+  "http_listen": "127.0.0.1:8080",
+  "requests_per_identity": 20,
+  "tor_socks_port": 19050,
+  "tor_control_port": 19051,
+  "tor_binary": "",
+  "tor_data_dir": "Data/Tor",
+  "tor_extra_config": [],
+  "tor_bootstrap_timeout_sec": 240,
+  "tor_dial_timeout_sec": 60,
+  "newnym_min_interval_sec": 10,
+  "ip_verify_timeout_sec": 90,
+  "rotation_gate_wait_sec": 30,
+  "ip_check_timeout_sec": 10,
+  "ip_refresh_sec": 60,
+  "ip_check_urls": [
+    "http://checkip.amazonaws.com/",
+    "https://api.ipify.org/",
+    "http://ip-api.com/json",
+    "https://ifconfig.me/ip"
+  ],
+  "reject_private_targets": true,
+  "log_level": "info",
+  "log_file": "Data/torproxy.log",
+  "ui_refresh_sec": 2
+}
