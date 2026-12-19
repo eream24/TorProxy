@@ -114,10 +114,10 @@ value is used.
   tor_binary                 path to tor.exe; leave empty to auto-search
                              next to the program and in Data\Tor
   tor_data_dir               TOR data folder (default Data\Tor)
-  tor_extra_config           extra lines for torrc; for example for
-                             bridges:
-                             ["UseBridges 1", "ClientTransportPlugin obfs4 exec ...",
-                              "Bridge obfs4 ..."]
+  tor_extra_config           extra raw lines appended to the generated
+                             torrc (advanced users; bridges and censorship
+                             settings belong into the "censorship" block
+                             below, not here)
   tor_bootstrap_timeout_sec  maximum bootstrap wait (default 240)
   tor_dial_timeout_sec       maximum wait for establishing a connection
                              through TOR (default 60)
@@ -141,15 +141,34 @@ value is used.
                              0 = plain log mode instead of the panel)
   ui_log_lines               number of live log lines shown in the status
                              panel (default 16; 0 hides the log section)
-  log_echo_console           true = print every log line live to the console
-                             (streaming mode, like tail -f) instead of the
-                             full-screen status panel (default false)
+  log_echo_console           true (default) = print every log line live to
+                             the console from the very first moment (banner,
+                             config load, connection timeline, all TOR
+                             notices, rotations) plus a compact periodic
+                             status line - like tail -f of the log file.
+                             false = full-screen status panel with a live
+                             log window (ui_log_lines rows)
 
 Example: change the request count to 50:
   "requests_per_identity": 50
 
 Example: change the HTTP proxy port:
   "http_listen": "127.0.0.1:8888"
+
+The "censorship" block (same config.json) configures bridges, pluggable
+transports, firewall port restrictions, preferred exit countries and
+timeouts for heavily censored or very slow networks - see section 11 for
+the complete guide:
+
+  "censorship": {
+    "use_bridges": true,
+    "bridges_file": "bridges.txt",
+    "transport_plugins": { "obfs4": "TransportPlugins/lyrebird.exe" },
+    "preferred_exit_countries": ["NL", "DE"],
+    "strict_exit_countries": false,
+    "circuit_build_timeout_sec": 180,
+    "socks_timeout_sec": 300
+  }
 
 ====================================================================
 6) EXACT DEFINITION OF A "REQUEST" AND HOW COUNTING WORKS
@@ -226,10 +245,16 @@ The console displays a complete status panel every 2 seconds:
 If the output is not a terminal (e.g. redirected), a plain log is
 printed instead of the panel.
 
-Streaming log mode: set "log_echo_console": true in config.json to print
-EVERY log line to the console the moment it happens (like tail -f), plus
-a compact one-line status summary every few seconds. This is the easiest
-way to watch TOR bootstrap, NEWNYM rotation and any warning live.
+Streaming log mode ("log_echo_console": true - the DEFAULT since
+v1.0.2): prints EVERY log line to the console the moment it happens,
+from the very first moment of the program: banner, config load, torrc
+generation, the effective TOR connection plan, TOR's own notices
+(Opening ... listener, Bootstrapped N%, ...), a "still waiting for TOR
+bootstrap" heartbeat every 30 seconds on slow connections, NEWNYM
+rotation steps, every warning/error - plus a compact one-line status
+summary every few seconds. The console shows the same lines that go
+into Data\torproxy.log. Set it to false to get the full-screen status
+panel instead.
 
 ====================================================================
 9) SECURITY AND TRAFFIC-LEAK PREVENTION
@@ -271,8 +296,10 @@ way to watch TOR bootstrap, NEWNYM rotation and any warning live.
 
  Message: TOR did not become ready within ... (state: BOOTSTRAPPING)
    -> The internet is down or the network is restricted (e.g.
-      censorship). The program keeps retrying. For restricted
-      networks, add bridges to tor_extra_config.
+      censorship). The program keeps retrying and logs a heartbeat
+      with the current bootstrap phase every 30 seconds. For censored
+      networks use the "censorship" block (bridges, ports, timeouts)
+      - see section 11.
 
  Error: TOR could not connect to ...: general SOCKS server failure
    -> The destination is not reachable from the TOR network or the
@@ -294,8 +321,78 @@ way to watch TOR bootstrap, NEWNYM rotation and any warning live.
  cookie" repeatedly, update to this version - older releases cached a
  stale cookie after a TOR restart.
 
+ If TOR logs "Failed to open GEOIP file" while country-code exits are
+ configured:
+   -> Set censorship.geoip_file / censorship.geoip6_file in config.json
+      to the geoip/geoip6 files. The Windows Expert Bundle ships them
+      next to tor.exe - TorProxy normally finds them automatically.
+
 ====================================================================
-11) REBUILDING THE EXECUTABLE FROM SOURCE (OPTIONAL)
+11) CONNECTING FROM HEAVILY CENSORED NETWORKS
+====================================================================
+If the server is behind heavy internet censorship (TOR relays blocked,
+DPI filtering, only a few open ports, very slow connections), the
+"censorship" block of config.json contains everything needed - no
+manual torrc editing:
+
+  "censorship": {
+    "use_bridges": true,                      connect through bridges
+    "bridges": [],                            bridge lines inline (optional)
+    "bridges_file": "bridges.txt",            one bridge line per file line,
+                                              '#' comments allowed (optional)
+    "transport_plugins": {                    pluggable transport executables,
+      "obfs4": "TransportPlugins/lyrebird.exe"   keyed by transport name
+    },
+    "fascist_firewall": false,                only ports 80/443 may go out
+    "reachable_addresses": [],                custom allowed ports, e.g. "*:443"
+    "preferred_exit_countries": ["NL","DE"],  prefer these exit countries
+    "strict_exit_countries": false,           true = ONLY these countries
+    "geoip_file": "",                         auto-detected next to tor.exe
+    "geoip6_file": "",
+    "circuit_build_timeout_sec": 180,         0 = TOR default (60 s)
+    "socks_timeout_sec": 300                  0 = TOR default (120 s)
+  }
+
+How to get bridges:
+  - https://bridges.torproject.org (choose "obfs4"), or
+  - email bridges@torproject.org from a Gmail account, or
+  - copy the built-in bridge list from Tor Browser.
+  Put the bridge lines into bridges.txt (one per line, exactly as
+  given, including the "obfs4" prefix) and set "bridges_file".
+
+Where the transport executables come from:
+  Windows ships them only inside Tor Browser. Copy lyrebird.exe
+  (obfs4; older Tor Browser versions call it obfs4proxy.exe) and/or
+  snowflake-client.exe from
+    Tor Browser\Browser\TorBrowser\Tor\PluggableTransports\
+  to any folder (e.g. TransportPlugins\) and reference it in
+  "transport_plugins". Vanilla bridges (plain IP:port lines without
+  an "obfs4"/"snowflake" prefix) need no plugin at all.
+
+Recommended starting points for very slow / heavily filtered networks:
+  - use_bridges: true with 3-4 obfs4 bridges
+  - fascist_firewall: false - unless the network really blocks every
+    port except 80/443, then set it true
+  - preferred_exit_countries: ["NL","DE"] (fast European exits; this
+    is a preference - other countries remain available when the
+    listed ones are offline)
+  - circuit_build_timeout_sec: 180 and socks_timeout_sec: 300
+  - tor_bootstrap_timeout_sec: 600 (the program keeps retrying
+    anyway, but a longer window gives TOR more time per attempt)
+
+Validation and visibility:
+  - All censorship settings are validated at startup: a missing
+    plugin executable, a bridge without its transport plugin or an
+    empty bridges configuration fails fast with a precise error
+    message BEFORE TOR is started.
+  - The effective connection plan is logged at startup
+    ("TOR connection plan: ...").
+  - The full TOR connection timeline streams live to the console
+    (section 8), so every bootstrap phase stays visible even when
+    connecting takes minutes.
+
+====================================================================
+12) REBUILDING THE EXECUTABLE FROM SOURCE (OPTIONAL)
 ====================================================================
 The complete source is in the source\ folder and uses only the Go
 standard library (no external dependencies):

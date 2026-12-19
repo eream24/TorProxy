@@ -25,5 +25,19 @@
   "log_file": "Data/torproxy.log",
   "ui_refresh_sec": 2,
   "ui_log_lines": 16,
-  "log_echo_console": false
+  "log_echo_console": true,
+  "censorship": {
+    "use_bridges": false,
+    "bridges": [],
+    "bridges_file": "",
+    "transport_plugins": {},
+    "fascist_firewall": false,
+    "reachable_addresses": [],
+    "preferred_exit_countries": [],
+    "strict_exit_countries": false,
+    "geoip_file": "",
+    "geoip6_file": "",
+    "circuit_build_timeout_sec": 0,
+    "socks_timeout_sec": 0
+  }
 }

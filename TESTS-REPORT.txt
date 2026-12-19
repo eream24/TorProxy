@@ -185,3 +185,73 @@ Note: these additions were validated with automated tests and a smoke
 run; the real-TOR integration run described above was performed for
 v1.0.0. The cookie fix only changes control-connection authentication,
 not any proxy/counting behavior.
+
+====================================================================
+v1.0.2 additions - complete console log timeline + censorship settings
+====================================================================
+Field feedback after v1.0.1:
+  1) Even with "log_echo_console": true, the first minutes of output
+     were missing: TOR's startup notices were logged at DEBUG level
+     (filtered out at the default log level) and the periodic status
+     line only started AFTER TOR was connected - so the console stayed
+     silent during the whole connection phase.
+  2) The service runs on a heavily censored server: TOR needs bridges,
+     often only a few ports are open, bootstrap is very slow, and
+     specific European exits (NL/DE) performed much better.
+
+Changes (v1.0.2):
+  - log_echo_console now defaults to true.
+  - TOR notice lines (Opening ... listener, Bootstrapped N%, ...) are
+    logged at INFO - they are part of the connection timeline and are
+    never filtered at the default log level. The per-second control
+    port polling noise ("New control connection") stays suppressed.
+  - The compact status line starts immediately (not only after
+    bootstrap), so the console shows progress from the first second.
+  - WaitReady emits a "still waiting for TOR bootstrap ..." heartbeat
+    every 30 seconds with the current bootstrap phase.
+  - Startup logs the effective "TOR connection plan".
+  - New "censorship" config block: bridges (inline list + text file,
+    '#' comments and CRLF line endings tolerated), pluggable
+    transports (ClientTransportPlugin per transport name), strict
+    validation BEFORE TOR starts (missing plugin file, bridge without
+    its plugin, empty bridges config, missing bridges file -> precise
+    error), fascist_firewall / reachable_addresses, preferred exit
+    countries with optional strict mode + automatic geoip/geoip6
+    detection next to tor.exe, raised timeouts (CircuitBuildTimeout +
+    LearnCircuitBuildTimeout 0, SocksTimeout).
+
+New automated tests (Go 1.23.4, go test -race, all PASS):
+  - TestDefaultLogEchoConsoleTrue
+  - TestWriteTorrcBaseOnly
+  - TestWriteTorrcBridgesWithPlugin
+  - TestWriteTorrcBridgesFile (CRLF + '#' comments)
+  - TestWriteTorrcNoBridgesFails
+  - TestWriteTorrcBridgeWithoutPluginFails
+  - TestWriteTorrcMissingPluginFileFails
+  - TestWriteTorrcMissingBridgesFileFails
+  - TestWriteTorrcExitsFirewallTimeouts
+  - TestWriteTorrcStrictExits
+  - TestGeoIPAutoDetection
+  - TestValidateCountryCodes
+  - TestBridgeTransportDetection
+  The full suite (v1.0.0 + v1.0.1 + v1.0.2 tests) passes with the race
+  detector enabled; GOOS=windows go vet passes; TorProxy.exe is
+  cross-compiled for Windows from this exact source.
+
+Console timeline smoke run (Linux build of the same source, fake TOR
+binary, config WITHOUT the log_echo_console key -> default must apply):
+  Verified on the console, in order:
+  - banner with version 1.0.2 (log_echo_console defaulted to true)
+  - "TorProxy 1.0.2 starting" + rotation/proxy summary immediately
+  - "TOR connection plan: bridges=off (standard connection ...)"
+  - TOR's own notices streamed live ([notice] Opening Socks listener,
+    Opened Socks listener, Opening Control listener)
+  - [status ...] line every 2 seconds starting ~2s after launch
+  - "still waiting for TOR bootstrap (30s elapsed) - current phase:
+    starting tor" heartbeat at exactly +30s
+  - "TOR did not become ready within 40s ... - still waiting" error
+    at +40s (the program kept waiting, no crash)
+  - TOR restart handling visible ("restarting TOR (restart #1)")
+  The log file Data/torproxy.log contains the identical lines (source
+  tags, timestamps and full text verified against the raw bytes of
+  both the console capture and the log file).

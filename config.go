@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // Config holds every tunable of TorProxy. It is loaded from config.json next
@@ -55,6 +56,62 @@ type Config struct {
 	// live stream instead of drawing the full-screen panel.
 	UILogLines     int  `json:"ui_log_lines"`
 	LogEchoConsole bool `json:"log_echo_console"`
+
+	// Censorship resistance: bridges / pluggable transports, firewall port
+	// restrictions, preferred exit countries and timeouts for slow or
+	// heavily censored networks (see the "censorship" block of config.json).
+	Censorship CensorshipConfig `json:"censorship"`
+}
+
+// CensorshipConfig collects every setting that helps when the server runs
+// behind heavy internet censorship or on a very slow connection. All fields
+// are optional; empty values keep TOR's own defaults.
+type CensorshipConfig struct {
+	// Use obfs4/snowflake/webtunnel bridges instead of direct connections
+	// to TOR relays (essential when TOR relays themselves are blocked).
+	UseBridges bool `json:"use_bridges"`
+
+	// Bridge lines exactly as obtained from bridges.torproject.org, e.g.
+	//   "obfs4 1.2.3.4:443 cert=... iat-mode=0"
+	// Vanilla (transport-less) bridge lines are also allowed.
+	Bridges []string `json:"bridges"`
+
+	// Optional text file with one bridge line per line ('#' comments and
+	// empty lines are ignored). Relative paths resolve against the folder
+	// that contains TorProxy.exe.
+	BridgesFile string `json:"bridges_file"`
+
+	// Pluggable-transport client executables, keyed by transport name, e.g.
+	//   {"obfs4": "TransportPlugins/lyrebird.exe"}
+	// Only needed for bridges that use a transport (obfs4, snowflake,
+	// webtunnel, ...). Relative paths resolve against the folder that
+	// contains TorProxy.exe.
+	TransportPlugins map[string]string `json:"transport_plugins"`
+
+	// Networks that only allow a few outgoing ports (e.g. only 80/443):
+	// restrict TOR's outgoing connections to those ports.
+	FascistFirewall    bool     `json:"fascist_firewall"`
+	ReachableAddresses []string `json:"reachable_addresses"`
+
+	// Prefer exit relays in these countries, e.g. ["NL","DE"] - on censored
+	// or slow networks specific European exits often give much better
+	// speeds. With strict_exit_countries=false (default) this is a
+	// PREFERENCE: other countries remain available when the listed ones are
+	// slow or offline. Set it to true to make it a hard requirement
+	// (WARNING: with true, TOR only exits through the listed countries).
+	PreferredExitCountries []string `json:"preferred_exit_countries"`
+	StrictExitCountries    bool     `json:"strict_exit_countries"`
+
+	// GeoIP files for country-code exits. When empty, TorProxy auto-detects
+	// geoip/geoip6 next to tor.exe (the Windows Expert Bundle ships them).
+	GeoIPFile  string `json:"geoip_file"`
+	GeoIP6File string `json:"geoip6_file"`
+
+	// Timeouts for slow / heavily filtered networks (seconds; 0 = TOR's own
+	// defaults). Suggested under heavy censorship:
+	//   circuit_build_timeout_sec = 180, socks_timeout_sec = 300.
+	CircuitBuildTimeoutSec int `json:"circuit_build_timeout_sec"`
+	SocksTimeoutSec        int `json:"socks_timeout_sec"`
 }
 
 func DefaultConfig() *Config {
@@ -85,7 +142,13 @@ func DefaultConfig() *Config {
 		LogFile:              filepath.Join("Data", "torproxy.log"),
 		UIRefreshSec:         2,
 		UILogLines:           16,
-		LogEchoConsole:       false,
+		LogEchoConsole:       true,
+		Censorship: CensorshipConfig{
+			Bridges:                []string{},
+			ReachableAddresses:     []string{},
+			PreferredExitCountries: []string{},
+			TransportPlugins:       map[string]string{},
+		},
 	}
 }
 
@@ -197,5 +260,44 @@ func (c *Config) Validate() error {
 	if c.UILogLines > 100 {
 		c.UILogLines = 100
 	}
+	// Censorship settings.
+	for i, cc := range c.Censorship.PreferredExitCountries {
+		cc = strings.ToUpper(strings.TrimSpace(cc))
+		if !validCountryCode(cc) {
+			return fmt.Errorf("censorship.preferred_exit_countries[%d] (%q) must be a 2-letter country code such as NL or DE", i, cc)
+		}
+		c.Censorship.PreferredExitCountries[i] = cc
+	}
+	for i, ra := range c.Censorship.ReachableAddresses {
+		ra = strings.TrimSpace(ra)
+		if ra == "" {
+			return fmt.Errorf("censorship.reachable_addresses[%d] is empty", i)
+		}
+		c.Censorship.ReachableAddresses[i] = ra
+	}
+	for name, plugin := range c.Censorship.TransportPlugins {
+		if strings.TrimSpace(plugin) == "" {
+			return fmt.Errorf("censorship.transport_plugins[%q] has an empty path", name)
+		}
+	}
+	if c.Censorship.CircuitBuildTimeoutSec > 0 && c.Censorship.CircuitBuildTimeoutSec < 10 {
+		c.Censorship.CircuitBuildTimeoutSec = 10
+	}
+	if c.Censorship.SocksTimeoutSec > 0 && c.Censorship.SocksTimeoutSec < 10 {
+		c.Censorship.SocksTimeoutSec = 10
+	}
 	return nil
+}
+
+// validCountryCode reports whether s is a 2-letter ISO country code.
+func validCountryCode(s string) bool {
+	if len(s) != 2 {
+		return false
+	}
+	for _, r := range s {
+		if r < 'A' || r > 'Z' {
+			return false
+		}
+	}
+	return true
 }

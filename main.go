@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.0.1"
+const appVersion = "1.0.2"
 
 // baseDir returns the directory TorProxy should keep its files in.
 // It is the executable's folder (so double-clicking TorProxy.exe works),
@@ -132,6 +132,13 @@ func main() {
 	ui.SetProxyInfo(cfg.Socks5Listen, cfg.HTTPListen)
 	ui.Banner()
 
+	// v1.0.2: in streaming-log mode the compact status line starts right
+	// away (not only after TOR is connected) so the whole connection
+	// timeline stays visible on the console.
+	if !panel {
+		go ui.RunStatusLine()
+	}
+
 	logger.Info("main", "TorProxy %s starting (config: %s)", appVersion, cfgFile)
 	logger.Info("main", "identity rotation after every %d requests | SOCKS5 %s | HTTP %s",
 		cfg.RequestsPerIdentity, cfg.Socks5Listen, cfg.HTTPListen)
@@ -201,9 +208,8 @@ func main() {
 	if panel {
 		ui.Run()
 	} else {
-		// streaming-log mode: every log line is printed live; add a compact
-		// status summary line so the console stays informative.
-		go ui.RunStatusLine()
+		// streaming-log mode: the status line already started above; block
+		// here until shutdown was requested.
 		<-ui.Done()
 	}
 

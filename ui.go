@@ -207,9 +207,21 @@ func (u *UI) printStatusLine() {
 	if u.proxiesReady {
 		proxies = "LISTENING"
 	}
-	fmt.Printf("[status %s] TOR:%s | proxies:%s | cycle %d/%d | total %d | IP %s | rotation:%s | errors:%d\n",
+	bridges := "off"
+	if u.cfg.Censorship.UseBridges {
+		bridges = "on"
+	}
+	exits := ""
+	if len(u.cfg.Censorship.PreferredExitCountries) > 0 {
+		nodes := make([]string, len(u.cfg.Censorship.PreferredExitCountries))
+		for i, cc := range u.cfg.Censorship.PreferredExitCountries {
+			nodes[i] = "{" + cc + "}"
+		}
+		exits = " | exits:" + strings.Join(nodes, ",")
+	}
+	fmt.Printf("[status %s] TOR:%s | proxies:%s | cycle %d/%d | total %d | IP %s | rotation:%s | errors:%d | bridges:%s%s\n",
 		time.Now().Format("15:04:05"), st.State, proxies,
-		snap.Count, snap.Limit, snap.Total, displayIP(snap.CurrentIP), snap.State, errCount)
+		snap.Count, snap.Limit, snap.Total, displayIP(snap.CurrentIP), snap.State, errCount, bridges, exits)
 }
 
 func timeOrDash(t time.Time) string {
