@@ -33,7 +33,7 @@
     "transport_plugins": {},
     "fascist_firewall": false,
     "reachable_addresses": [],
-    "preferred_exit_countries": [],
+    "preferred_exit_countries": ["NL", "DE"],
     "strict_exit_countries": false,
     "geoip_file": "",
     "geoip6_file": "",

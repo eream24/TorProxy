@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.0.2"
+const appVersion = "1.0.3"
 
 // baseDir returns the directory TorProxy should keep its files in.
 // It is the executable's folder (so double-clicking TorProxy.exe works),

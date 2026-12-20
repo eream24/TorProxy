@@ -229,21 +229,25 @@ func (tm *TorManager) censorshipLines() ([]string, error) {
 			return nil, errors.New(`censorship.use_bridges is enabled but no bridges are configured - add bridge lines to "censorship.bridges" or a "censorship.bridges_file" (get bridges from bridges.torproject.org)`)
 		}
 		// A ClientTransportPlugin line is required for every transport a
-		// bridge uses; vanilla bridges need nothing.
-		for _, t := range sortedTransportKeys(c.TransportPlugins) {
-			if !bridgesUseTransport(bridges, t) {
-				continue
+		// bridge uses; vanilla bridges need nothing. The plugin path is
+		// taken from censorship.transport_plugins; when it is missing or
+		// does not exist, TorProxy auto-detects the known client
+		// executables (lyrebird/obfs4proxy/snowflake-client/...) in
+		// "pluggable_transports" next to tor.exe - the Tor Expert Bundle
+		// ships them there - and next to TorProxy.exe (v1.0.3).
+		required := map[string]bool{}
+		for _, b := range bridges {
+			if t := bridgeTransport(b); t != "" {
+				required[t] = true
 			}
-			p := absPath(tm.baseDir, c.TransportPlugins[t])
-			if st, err := os.Stat(p); err != nil || st.IsDir() {
-				return nil, fmt.Errorf("pluggable transport %q not found at %q - check censorship.transport_plugins[\"%s\"]", t, p, t)
+		}
+		for _, t := range sortedTransportKeys(required) {
+			p := tm.findTransportPlugin(t, c.TransportPlugins[t])
+			if p == "" {
+				return nil, fmt.Errorf("bridges use transport %q but its client was not found (checked the configured path %q, \"pluggable_transports\" next to tor.exe and the TorProxy folder) - copy lyrebird.exe/obfs4proxy.exe from the Tor Expert Bundle and set censorship.transport_plugins[\"%s\"]",
+					t, c.TransportPlugins[t], t)
 			}
 			add("ClientTransportPlugin %s exec %s", t, filepath.ToSlash(p))
-		}
-		for _, b := range bridges {
-			if t := bridgeTransport(b); t != "" && c.TransportPlugins[t] == "" {
-				return nil, fmt.Errorf("bridge %q uses transport %q but censorship.transport_plugins has no entry for it (e.g. \"%s\": \"path/to/obfs4proxy.exe\")", trunc(b, 40), t, t)
-			}
 		}
 		add("UseBridges 1")
 		for _, b := range bridges {
@@ -259,30 +263,47 @@ func (tm *TorManager) censorshipLines() ([]string, error) {
 	}
 
 	if len(c.PreferredExitCountries) > 0 {
-		nodes := make([]string, len(c.PreferredExitCountries))
-		for i, cc := range c.PreferredExitCountries {
-			nodes[i] = "{" + cc + "}"
-		}
-		add("ExitNodes %s", strings.Join(nodes, ","))
-		if c.StrictExitCountries {
-			add("StrictNodes 1")
-		} else {
-			add("StrictNodes 0")
-		}
-		// Country-code exits need TOR's geoip files; the Windows Expert
-		// Bundle ships them next to tor.exe - auto-detect when possible.
+		// Country-code exits ({NL}, {DE}, ...) need TOR's geoip files to
+		// resolve the country codes. Without them TOR warns "we need
+		// GEOIP information" and then STALLS during bootstrap forever
+		// (reproduced with tor 0.4.9: bootstrap hangs at ~50%). Exit
+		// countries are therefore only activated when geoip files are
+		// actually found - otherwise they are skipped with a clear
+		// warning and TOR connects without the exit preference (v1.0.3).
 		geoip, geoip6 := c.GeoIPFile, c.GeoIP6File
+		if geoip != "" && !fileExists(absPath(tm.baseDir, geoip)) {
+			tm.log.Warn("tor", "censorship.geoip_file %q does not exist - falling back to auto-detection", geoip)
+			geoip = ""
+		}
+		if geoip6 != "" && !fileExists(absPath(tm.baseDir, geoip6)) {
+			tm.log.Warn("tor", "censorship.geoip6_file %q does not exist - falling back to auto-detection", geoip6)
+			geoip6 = ""
+		}
 		if geoip == "" && geoip6 == "" {
 			geoip, geoip6 = tm.detectGeoIPFiles()
 		}
-		if geoip != "" {
-			add("GeoIPFile %s", filepath.ToSlash(absPath(tm.baseDir, geoip)))
-		}
-		if geoip6 != "" {
-			add("GeoIP6File %s", filepath.ToSlash(absPath(tm.baseDir, geoip6)))
-		}
-		if geoip == "" && geoip6 == "" {
-			tm.log.Warn("tor", "country-code exits are configured but no geoip files were found next to tor.exe - if TOR logs \"Failed to open GEOIP file\" warnings, set censorship.geoip_file / censorship.geoip6_file in config.json")
+		if geoip != "" || geoip6 != "" {
+			nodes := make([]string, len(c.PreferredExitCountries))
+			for i, cc := range c.PreferredExitCountries {
+				nodes[i] = "{" + cc + "}"
+			}
+			add("ExitNodes %s", strings.Join(nodes, ","))
+			if c.StrictExitCountries {
+				add("StrictNodes 1")
+			} else {
+				add("StrictNodes 0")
+			}
+			// NOTE: the IPv6 option is "GeoIPv6File" (writing the old
+			// "GeoIP6File" makes TOR refuse to start entirely).
+			if geoip != "" {
+				add("GeoIPFile %s", filepath.ToSlash(absPath(tm.baseDir, geoip)))
+			}
+			if geoip6 != "" {
+				add("GeoIPv6File %s", filepath.ToSlash(absPath(tm.baseDir, geoip6)))
+			}
+		} else {
+			tm.log.Warn("tor", "preferred_exit_countries (%s) are IGNORED for this run: no geoip files were found - TOR will connect WITHOUT the exit-country preference. Fix: copy the files \"geoip\" and \"geoip6\" from the \"Data\" folder of the Tor Expert Bundle next to TorProxy.exe (both files are also included in the TorProxy ZIP), or set censorship.geoip_file / censorship.geoip6_file in config.json",
+				strings.Join(c.PreferredExitCountries, ", "))
 		}
 	}
 
@@ -337,18 +358,9 @@ func bridgeTransport(line string) string {
 	return strings.ToLower(f[0])
 }
 
-func bridgesUseTransport(bridges []string, transport string) bool {
-	for _, b := range bridges {
-		if bridgeTransport(b) == transport {
-			return true
-		}
-	}
-	return false
-}
-
-// sortedTransportKeys returns the transport names of the plugin map in a
-// stable order (deterministic torrc + reproducible tests).
-func sortedTransportKeys(m map[string]string) []string {
+// sortedTransportKeys returns the transport names of the set in a stable
+// order (deterministic torrc + reproducible tests).
+func sortedTransportKeys(m map[string]bool) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -357,8 +369,15 @@ func sortedTransportKeys(m map[string]string) []string {
 	return keys
 }
 
-// detectGeoIPFiles looks for the geoip/geoip6 files next to tor.exe (the
-// Windows Expert Bundle ships them in the same directory as tor.exe).
+// detectGeoIPFiles looks for TOR's geoip/geoip6 files in every realistic
+// location (v1.0.3 - previously only "next to tor.exe" was checked, which
+// missed the Windows Expert Bundle layout and made country-code exits stall
+// the bootstrap forever):
+//
+//   - next to tor.exe (also where the TorProxy release ZIP ships them)
+//   - the Tor Expert Bundle layout: <bundle>/Tor/tor.exe + <bundle>/Data/geoip
+//     (the same files also live in <bundle>/data on Linux)
+//   - next to TorProxy.exe and in its Data folder
 func (tm *TorManager) detectGeoIPFiles() (geoip, geoip6 string) {
 	tm.mu.RLock()
 	exe := tm.exePath
@@ -366,20 +385,104 @@ func (tm *TorManager) detectGeoIPFiles() (geoip, geoip6 string) {
 	if exe == "" {
 		return "", ""
 	}
-	dir := filepath.Dir(exe)
-	for _, cand := range []string{filepath.Join(dir, "geoip"), filepath.Join(dir, "Tor", "geoip")} {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			geoip = cand
-			break
-		}
+	torDir := filepath.Dir(exe)
+	bundleRoot := filepath.Join(torDir, "..")
+	dirs := []string{
+		torDir,                            // next to tor.exe (release ZIP layout)
+		filepath.Join(bundleRoot, "Data"), // Windows Expert Bundle: Tor/tor.exe + Data/geoip
+		filepath.Join(bundleRoot, "data"), // same, lowercase (as stored in the bundle archive)
+		bundleRoot,                        // bundle root directly
+		tm.baseDir,                        // next to TorProxy.exe
+		filepath.Join(tm.baseDir, "Data"), // TorProxy Data folder
 	}
-	for _, cand := range []string{filepath.Join(dir, "geoip6"), filepath.Join(dir, "Tor", "geoip6")} {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			geoip6 = cand
-			break
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		if geoip == "" {
+			if p := filepath.Join(dir, "geoip"); fileExists(p) {
+				geoip = p
+			}
+		}
+		if geoip6 == "" {
+			if p := filepath.Join(dir, "geoip6"); fileExists(p) {
+				geoip6 = p
+			}
 		}
 	}
 	return geoip, geoip6
+}
+
+// geoipFilesAvailable reports whether geoip files can be found (explicitly
+// configured or auto-detected). Used by the status plan to show whether the
+// preferred exit countries are active or ignored.
+func (tm *TorManager) geoipFilesAvailable() bool {
+	c := &tm.cfg.Censorship
+	if (c.GeoIPFile != "" && fileExists(absPath(tm.baseDir, c.GeoIPFile))) ||
+		(c.GeoIP6File != "" && fileExists(absPath(tm.baseDir, c.GeoIP6File))) {
+		return true
+	}
+	geoip, geoip6 := tm.detectGeoIPFiles()
+	return geoip != "" || geoip6 != ""
+}
+
+// pluginCandidatesFor returns the known client executable names for a
+// pluggable transport (Windows + Unix naming).
+func pluginCandidatesFor(transport string) []string {
+	switch strings.ToLower(transport) {
+	case "obfs4", "obfs3":
+		return []string{"lyrebird.exe", "lyrebird", "obfs4proxy.exe", "obfs4proxy"}
+	case "snowflake":
+		return []string{"snowflake-client.exe", "snowflake-client"}
+	case "webtunnel":
+		return []string{"webtunnel-client.exe", "webtunnel-client"}
+	case "conjure":
+		return []string{"conjure-client.exe", "conjure-client"}
+	default:
+		return []string{transport + ".exe", transport}
+	}
+}
+
+// findTransportPlugin resolves the client executable for a pluggable
+// transport: first the path configured in censorship.transport_plugins, then
+// auto-detection in "pluggable_transports" next to tor.exe (the Tor Expert
+// Bundle layout), next to TorProxy.exe and in its TransportPlugins folder.
+// Returns "" when nothing was found.
+func (tm *TorManager) findTransportPlugin(transport, configured string) string {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		p := absPath(tm.baseDir, configured)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	tm.mu.RLock()
+	exe := tm.exePath
+	tm.mu.RUnlock()
+	var roots []string
+	if exe != "" {
+		roots = append(roots, filepath.Join(filepath.Dir(exe), "pluggable_transports"))
+	}
+	roots = append(roots,
+		tm.baseDir,
+		filepath.Join(tm.baseDir, "TransportPlugins"),
+	)
+	for _, root := range roots {
+		for _, name := range pluginCandidatesFor(transport) {
+			p := filepath.Join(root, name)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// fileExists reports whether path exists and is a regular file.
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 // logPlan summarizes the effective TOR connection plan so the user can
@@ -403,6 +506,11 @@ func (tm *TorManager) logPlan() {
 		s := "preferred exit countries: " + strings.Join(c.PreferredExitCountries, ", ")
 		if c.StrictExitCountries {
 			s += " (strict)"
+		}
+		if tm.geoipFilesAvailable() {
+			s += " [active]"
+		} else {
+			s += " [IGNORED this run - geoip files not found]"
 		}
 		parts = append(parts, s)
 	}

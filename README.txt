@@ -1,5 +1,5 @@
 TorProxy - TOR-based local proxy with automatic exit-IP rotation
-Version 1.0.1 - built with Go - no external dependencies
+Version 1.0.3 - built with Go - no external dependencies
 
 ====================================================================
 1) INTRODUCTION
@@ -321,11 +321,15 @@ panel instead.
  cookie" repeatedly, update to this version - older releases cached a
  stale cookie after a TOR restart.
 
- If TOR logs "Failed to open GEOIP file" while country-code exits are
- configured:
-   -> Set censorship.geoip_file / censorship.geoip6_file in config.json
-      to the geoip/geoip6 files. The Windows Expert Bundle ships them
-      next to tor.exe - TorProxy normally finds them automatically.
+ Note (v1.0.3): preferred exit countries need TOR's geoip/geoip6
+   files (they map relay IPs to countries). The TorProxy ZIP ships
+   both files next to TorProxy.exe; TorProxy also auto-detects them
+   next to tor.exe and in the "Data" folder of the Tor Expert Bundle.
+   If none can be found, TorProxy deliberately does NOT activate the
+   exit-country preference (TOR would otherwise stall during
+   bootstrap forever) - it logs a clear warning and connects without
+   the preference until geoip/geoip6 are placed next to
+   TorProxy.exe.
 
 ====================================================================
 11) CONNECTING FROM HEAVILY CENSORED NETWORKS
@@ -347,8 +351,9 @@ manual torrc editing:
     "reachable_addresses": [],                custom allowed ports, e.g. "*:443"
     "preferred_exit_countries": ["NL","DE"],  prefer these exit countries
     "strict_exit_countries": false,           true = ONLY these countries
-    "geoip_file": "",                         auto-detected next to tor.exe
-    "geoip6_file": "",
+    "geoip_file": "",                         geoip files ship with the ZIP,
+    "geoip6_file": "",                        auto-detected (TorProxy folder,
+                                              tor.exe folder, bundle Data/)
     "circuit_build_timeout_sec": 180,         0 = TOR default (60 s)
     "socks_timeout_sec": 300                  0 = TOR default (120 s)
   }
@@ -361,18 +366,23 @@ How to get bridges:
   given, including the "obfs4" prefix) and set "bridges_file".
 
 Where the transport executables come from:
-  Windows ships them only inside Tor Browser. Copy lyrebird.exe
-  (obfs4; older Tor Browser versions call it obfs4proxy.exe) and/or
-  snowflake-client.exe from
-    Tor Browser\Browser\TorBrowser\Tor\PluggableTransports\
-  to any folder (e.g. TransportPlugins\) and reference it in
-  "transport_plugins". Vanilla bridges (plain IP:port lines without
-  an "obfs4"/"snowflake" prefix) need no plugin at all.
+  The Tor Expert Bundle ships them in Tor\pluggable_transports\
+  (lyrebird.exe for obfs4, conjure-client.exe). TorProxy finds them
+  there automatically, so "transport_plugins" is only needed when
+  you keep the executables somewhere else. Alternative source:
+  Tor Browser\Browser\TorBrowser\Tor\PluggableTransports\
+  (lyrebird.exe, obfs4proxy.exe, snowflake-client.exe).
+  Vanilla bridges (plain IP:port lines without an "obfs4"/"snowflake"
+  prefix) need no plugin at all.
 
 Recommended starting points for very slow / heavily filtered networks:
   - use_bridges: true with 3-4 obfs4 bridges
   - fascist_firewall: false - unless the network really blocks every
     port except 80/443, then set it true
+  - preferred_exit_countries: ["NL", "DE"] - usually the fastest exits
+    (works out of the box: the geoip/geoip6 files ship with the ZIP)
+  - circuit_build_timeout_sec: 180 and socks_timeout_sec: 300 on slow
+    connections so circuits are not abandoned too early
   - preferred_exit_countries: ["NL","DE"] (fast European exits; this
     is a preference - other countries remain available when the
     listed ones are offline)
@@ -409,7 +419,8 @@ Running the tests:
 ====================================================================
 QUICK-START SUMMARY
 ====================================================================
-  1) Put tor.exe next to TorProxy.exe.
+  1) Put tor.exe next to TorProxy.exe (keep the geoip/geoip6 files
+     that ship with the ZIP in the same folder).
   2) Run TorProxy.exe and wait for "proxy ready".
   3) In your software: SOCKS5 -> 127.0.0.1:9050 or HTTP -> 127.0.0.1:8080
   4) After every 20 requests (configurable), the exit IP changes

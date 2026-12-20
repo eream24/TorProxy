@@ -169,6 +169,9 @@ func TestWriteTorrcExitsFirewallTimeouts(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	// Country-code exits require geoip files (v1.0.3): place them next to
+	// tor.exe so the ExitNodes lines are generated.
+	writeGeoIPFixtures(t, tm)
 	lines := torrcLines(t, tm)
 	assertHas(t, lines, "FascistFirewall 1")
 	assertHas(t, lines, "ReachableAddresses *:80,*:443")
@@ -184,6 +187,7 @@ func TestWriteTorrcStrictExits(t *testing.T) {
 	tm := newTestTorManager(t, cfg)
 	cfg.Censorship.PreferredExitCountries = []string{"NL"}
 	cfg.Censorship.StrictExitCountries = true
+	writeGeoIPFixtures(t, tm)
 	lines := torrcLines(t, tm)
 	assertHas(t, lines, "ExitNodes {NL}")
 	assertHas(t, lines, "StrictNodes 1")
@@ -208,7 +212,135 @@ func TestGeoIPAutoDetection(t *testing.T) {
 	cfg.Censorship.PreferredExitCountries = []string{"NL"}
 	lines := torrcLines(t, tm)
 	assertHas(t, lines, "GeoIPFile "+filepath.ToSlash(filepath.Join(exeDir, "geoip")))
-	assertHas(t, lines, "GeoIP6File "+filepath.ToSlash(filepath.Join(exeDir, "geoip6")))
+	// v1.0.3: the correct torrc option name is GeoIPv6File. The old code
+	// wrote "GeoIP6File" - an option that NEVER existed in TOR, making tor
+	// refuse to start ("Unknown option 'GeoIP6File'. Failing.").
+	assertHas(t, lines, "GeoIPv6File "+filepath.ToSlash(filepath.Join(exeDir, "geoip6")))
+	assertMissing(t, lines, "GeoIP6File ")
+}
+
+// writeGeoIPFixtures places fake geoip/geoip6 files next to a fake tor.exe
+// (both directly in the TorProxy base folder) and points tm.exePath at it,
+// so exit-country torrc lines are generated.
+func writeGeoIPFixtures(t *testing.T, tm *TorManager) {
+	t.Helper()
+	if err := os.MkdirAll(tm.baseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(tm.baseDir, "tor.exe")
+	for _, f := range []string{"tor.exe", "geoip", "geoip6"} {
+		if err := os.WriteFile(filepath.Join(tm.baseDir, f), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.mu.Lock()
+	tm.exePath = exe
+	tm.mu.Unlock()
+}
+
+// TestExitCountriesIgnoredWithoutGeoip is the v1.0.3 regression test for the
+// reported bug: with preferred_exit_countries set but no geoip files, TOR
+// stalls the bootstrap forever ("we need GEOIP information"). TorProxy must
+// NOT write ExitNodes in that case - TOR connects without the preference
+// instead of hanging.
+func TestExitCountriesIgnoredWithoutGeoip(t *testing.T) {
+	cfg := DefaultConfig()
+	tm := newTestTorManager(t, cfg) // no exePath, no geoip anywhere
+	cfg.Censorship.PreferredExitCountries = []string{"NL", "DE"}
+	lines := torrcLines(t, tm)
+	assertMissing(t, lines, "ExitNodes")
+	assertMissing(t, lines, "StrictNodes")
+	assertMissing(t, lines, "GeoIP")
+}
+
+// TestGeoIPDetectionExpertBundleLayout verifies the auto-detection finds the
+// geoip files of a Tor Expert Bundle: Tor/tor.exe + Data/geoip(+geoip6).
+func TestGeoIPDetectionExpertBundleLayout(t *testing.T) {
+	cfg := DefaultConfig()
+	base := t.TempDir()
+	tm := NewTorManager(cfg, NewLogger(ParseLevel("error"), ""), base)
+	torDir := filepath.Join(base, "Tor")
+	dataDir := filepath.Join(base, "Data")
+	if err := os.MkdirAll(torDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(torDir, "tor.exe"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"geoip", "geoip6"} {
+		if err := os.WriteFile(filepath.Join(dataDir, f), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.mu.Lock()
+	tm.exePath = filepath.Join(torDir, "tor.exe")
+	tm.mu.Unlock()
+	geoip, geoip6 := tm.detectGeoIPFiles()
+	if filepath.Base(filepath.Dir(geoip)) != "Data" || geoip == "" {
+		t.Fatalf("geoip must be found in the bundle Data folder, got %q", geoip)
+	}
+	if filepath.Base(filepath.Dir(geoip6)) != "Data" || geoip6 == "" {
+		t.Fatalf("geoip6 must be found in the bundle Data folder, got %q", geoip6)
+	}
+	cfg.Censorship.PreferredExitCountries = []string{"NL"}
+	lines := torrcLines(t, tm)
+	assertHas(t, lines, "ExitNodes {NL}")
+	assertHas(t, lines, "GeoIPFile "+filepath.ToSlash(geoip))
+	assertHas(t, lines, "GeoIPv6File "+filepath.ToSlash(geoip6))
+}
+
+// TestGeoIPDetectionNextToTorProxy verifies the geoip files shipped in the
+// TorProxy release ZIP (next to TorProxy.exe) are found when tor.exe sits in
+// the same folder.
+func TestGeoIPDetectionNextToTorProxy(t *testing.T) {
+	cfg := DefaultConfig()
+	base := t.TempDir()
+	tm := NewTorManager(cfg, NewLogger(ParseLevel("error"), ""), base)
+	for _, f := range []string{"tor.exe", "TorProxy.exe", "geoip", "geoip6"} {
+		if err := os.WriteFile(filepath.Join(base, f), []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tm.mu.Lock()
+	tm.exePath = filepath.Join(base, "tor.exe")
+	tm.mu.Unlock()
+	geoip, geoip6 := tm.detectGeoIPFiles()
+	if geoip != filepath.Join(base, "geoip") || geoip6 != filepath.Join(base, "geoip6") {
+		t.Fatalf("geoip files next to TorProxy.exe must be found, got %q / %q", geoip, geoip6)
+	}
+}
+
+// TestTransportPluginAutodetectFromBundle verifies a bridge can use its
+// transport even when censorship.transport_plugins is EMPTY, as long as the
+// client executable sits in pluggable_transports/ next to tor.exe (Tor
+// Expert Bundle layout).
+func TestTransportPluginAutodetectFromBundle(t *testing.T) {
+	cfg := DefaultConfig()
+	base := t.TempDir()
+	tm := NewTorManager(cfg, NewLogger(ParseLevel("error"), ""), base)
+	ptDir := filepath.Join(base, "Tor", "pluggable_transports")
+	if err := os.MkdirAll(ptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lyrebird := filepath.Join(ptDir, "lyrebird.exe")
+	if err := os.WriteFile(lyrebird, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "Tor", "tor.exe"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tm.mu.Lock()
+	tm.exePath = filepath.Join(base, "Tor", "tor.exe")
+	tm.mu.Unlock()
+	cfg.Censorship.UseBridges = true
+	cfg.Censorship.Bridges = []string{"obfs4 1.2.3.4:443 cert=abc iat-mode=0"}
+	// no TransportPlugins entry at all - auto-detection must find lyrebird.exe
+	lines := torrcLines(t, tm)
+	assertHas(t, lines, "UseBridges 1")
+	assertHas(t, lines, "ClientTransportPlugin obfs4 exec "+filepath.ToSlash(lyrebird))
 }
 
 func TestValidateCountryCodes(t *testing.T) {

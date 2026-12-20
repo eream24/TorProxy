@@ -90,14 +90,14 @@ If the server runs behind heavy internet censorship (Tor relays blocked, DPI fil
 | Option | What it does |
 |---|---|
 | `use_bridges` + `bridges` / `bridges_file` | Connect through **bridges** instead of public Tor relays (essential when Tor relays are blocked). Bridge lines go into `censorship.bridges` (inline) or a text file, one per line — exactly as obtained from `bridges.torproject.org` (obfs4 lines start with `obfs4 ...`) |
-| `transport_plugins` | Path to the pluggable-transport client executable per transport name. Windows only ships them inside **Tor Browser**: copy `lyrebird.exe` (obfs4, older versions: `obfs4proxy.exe`) and/or `snowflake-client.exe` from `Tor Browser\\Browser\\TorBrowser\\Tor\\PluggableTransports\\` next to TorProxy.exe |
+| `transport_plugins` | Path to the pluggable-transport client executable per transport name. **Optional**: TorProxy auto-detects `lyrebird.exe` (obfs4), `conjure-client.exe`, `snowflake-client.exe`, ... in `pluggable_transports/` next to `tor.exe` — exactly where the official Tor Expert Bundle ships them — and next to TorProxy.exe. Set this only when you keep the executables somewhere else |
 | `fascist_firewall` / `reachable_addresses` | If the network only lets a few ports out (e.g. 80/443), Tor restricts its outgoing connections accordingly |
-| `preferred_exit_countries` | Prefer exit relays in specific countries — e.g. `["NL", "DE"]` for the often much faster Dutch/German exits. With `strict_exit_countries: false` (recommended) this is only a preference; other countries remain usable |
+| `preferred_exit_countries` | Prefer exit relays in specific countries — e.g. `["NL", "DE"]` for the often much faster Dutch/German exits. With `strict_exit_countries: false` (recommended) this is only a preference; other countries remain usable. Requires Tor's geoip files (see the notes below) |
 | `circuit_build_timeout_sec` / `socks_timeout_sec` | Raise Tor's timeouts on slow connections (suggested: 180 / 300). `0` keeps Tor's defaults |
 
 Notes:
 
-- Country-code exits need Tor's `geoip`/`geoip6` files — TorProxy auto-detects them next to `tor.exe` (the Windows Expert Bundle ships both). If Tor ever logs `Failed to open GEOIP file`, set `censorship.geoip_file` / `geoip6_file` explicitly.
+- Country-code exits need Tor's `geoip`/`geoip6` files. Both files ship with the TorProxy ZIP next to `TorProxy.exe`; TorProxy also auto-detects them next to `tor.exe` and in the Expert Bundle's `Data` folder. If none are found, TorProxy does **not** activate the exit-country preference (without geoip, Tor stalls during bootstrap forever) — it logs a warning and connects normally without the preference. You can also set `censorship.geoip_file` / `geoip6_file` explicitly.
 - `strict_exit_countries: true` makes the country list a hard requirement — Tor will then only exit through the listed countries (slower and more fingerprintable; usually not recommended).
 - Any additional raw Tor option can still be appended via the existing `tor_extra_config` list.
 - All censorship settings are validated at startup: a missing plugin executable, a bridge without its transport plugin or an empty bridges configuration fails fast with a precise error message before Tor is even started.
@@ -140,6 +140,17 @@ Every release (`vX.Y.Z` git tag + GitHub Release) contains:
 2. `SHA256SUMS.txt` with checksums of every published file — always, with no exception.
 
 ## Changelog
+
+### v1.0.3 (2026-12-20)
+
+- **Fixed** the reported bug: setting `preferred_exit_countries` (e.g. `["NL"]`) made TOR never finish bootstrapping — the console stayed on `TOR:BOOTSTRAPPING` forever. Root cause (verified against a real TOR 0.4.9): country-code exits require Tor's geoip files; the auto-detection missed the Expert Bundle layout (`Tor/tor.exe` + `Data/geoip`), so no geoip lines were written and TOR stalled at ~50% ("we need GEOIP information"). Without geoip the `ExitNodes` line is now skipped with a clear warning and TOR connects normally; with geoip the preference is active.
+- **Fixed** the generated torrc wrote `GeoIP6File` — an option name that never existed in TOR (`Unknown option 'GeoIP6File'. Failing.`); the correct name is `GeoIPv6File`. When the auto-detection did find geoip files, TOR refused to start at all.
+- **New** the release ZIP now ships `geoip` + `geoip6` next to `TorProxy.exe` — preferred exit countries work out of the box.
+- **New** geoip auto-detection now covers every realistic layout: next to `tor.exe`, the Expert Bundle layout (`Tor/tor.exe` + `Data/geoip`, also lowercase `data/`), next to `TorProxy.exe` and its `Data` folder.
+- **New** pluggable-transport auto-detection: `transport_plugins` entries are now optional — known client executables (`lyrebird.exe`, `obfs4proxy.exe`, `snowflake-client.exe`, `conjure-client.exe`, `webtunnel-client`) are found in `pluggable_transports/` next to `tor.exe` (the Expert Bundle ships them there) and next to TorProxy.exe.
+- **Changed** the shipped `config.json` enables `preferred_exit_countries: ["NL", "DE"]` by default (preference mode).
+- The startup plan line now shows whether the exit-country preference is `[active]` or `[IGNORED this run - geoip files not found]`.
+- 4 new tests + updated geoip/exit tests (correct option name, bundle-layout detection, graceful no-geoip fallback, transport auto-detection); full suite passes with `go test -race`, and the fix was verified end-to-end against a real TOR: bootstrap to 100% in seconds with a verified German exit IP through both proxies.
 
 ### v1.0.2 (2026-12-20)
 
